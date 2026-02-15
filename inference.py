@@ -18,6 +18,7 @@ import argparse
 import json
 import os
 import re
+from datetime import datetime
 from tqdm import tqdm
 import random
 import pedalboard
@@ -43,26 +44,30 @@ STRUCT_INFO = {
     "[hook]": 509,
     "[break]": 510,
     "[stop]": 511,
-    "[space]": 512
+    "[space]": 512,
 }
 
 lrc_tokenizer = None
 
-class CNENTokenizer():
+
+class CNENTokenizer:
     def __init__(self):
         curr_path = os.path.abspath(__file__)
         vocab_path = os.path.join(os.path.dirname(curr_path), "g2p/g2p/vocab.json")
-        with open(vocab_path, 'r') as file:
-            self.phone2id:dict = json.load(file)['vocab']
-        self.id2phone = {v:k for (k, v) in self.phone2id.items()}
+        with open(vocab_path, "r") as file:
+            self.phone2id: dict = json.load(file)["vocab"]
+        self.id2phone = {v: k for (k, v) in self.phone2id.items()}
         from g2p.g2p_generation import chn_eng_g2p
+
         self.tokenizer = chn_eng_g2p
+
     def encode(self, text):
         phone, token = self.tokenizer(text)
-        token = [x+1 for x in token]
+        token = [x + 1 for x in token]
         return token
+
     def decode(self, token):
-        return "|".join([self.id2phone[x-1] for x in token])
+        return "|".join([self.id2phone[x - 1] for x in token])
 
 
 def prepare_model(repo_id, device):
@@ -81,28 +86,29 @@ def prepare_model(repo_id, device):
     with open(diffrhythm2_config_path) as f:
         model_config = json.load(f)
 
-    model_config['use_flex_attn'] = False
+    model_config["use_flex_attn"] = False
     diffrhythm2 = CFM(
-        transformer=DiT(
-            **model_config
-        ),
-        num_channels=model_config['mel_dim'],
-        block_size=model_config['block_size'],
+        transformer=DiT(**model_config),
+        num_channels=model_config["mel_dim"],
+        block_size=model_config["block_size"],
     )
 
     total_params = sum(p.numel() for p in diffrhythm2.parameters())
 
     diffrhythm2 = diffrhythm2.to(device)
-    if diffrhythm2_ckpt_path.endswith('.safetensors'):
+    if diffrhythm2_ckpt_path.endswith(".safetensors"):
         from safetensors.torch import load_file
+
         ckpt = load_file(diffrhythm2_ckpt_path)
     else:
-        ckpt = torch.load(diffrhythm2_ckpt_path, map_location='cpu')
+        ckpt = torch.load(diffrhythm2_ckpt_path, map_location="cpu")
     diffrhythm2.load_state_dict(ckpt)
     print(f"Total params: {total_params:,}")
 
     # load Mulan
-    mulan = MuQMuLan.from_pretrained("OpenMuQ/MuQ-MuLan-large", cache_dir="./ckpt").to(device)
+    mulan = MuQMuLan.from_pretrained("OpenMuQ/MuQ-MuLan-large", cache_dir="./ckpt").to(
+        device
+    )
 
     # load frontend
     lrc_tokenizer = CNENTokenizer()
@@ -125,8 +131,9 @@ def prepare_model(repo_id, device):
     return diffrhythm2, mulan, lrc_tokenizer, decoder
 
 
-STRUCT_PATTERN = re.compile(r'^\[.*?\]$')
-    
+STRUCT_PATTERN = re.compile(r"^\[.*?\]$")
+
+
 def parse_lyrics(lyrics: str):
     lyrics_with_time = []
     lyrics = lyrics.split("\n")
@@ -139,18 +146,21 @@ def parse_lyrics(lyrics: str):
         if struct_flag:
             struct_idx = STRUCT_INFO.get(line.lower(), None)
             if struct_idx is not None:
-                if struct_idx == STRUCT_INFO['[start]']:
+                if struct_idx == STRUCT_INFO["[start]"]:
                     get_start = True
-                lyrics_with_time.append([struct_idx, STRUCT_INFO['[stop]']])
+                lyrics_with_time.append([struct_idx, STRUCT_INFO["[stop]"]])
             else:
                 continue
         else:
             tokens = lrc_tokenizer.encode(line.strip())
-            tokens = tokens + [STRUCT_INFO['[stop]']]
+            tokens = tokens + [STRUCT_INFO["[stop]"]]
             lyrics_with_time.append(tokens)
     if len(lyrics_with_time) != 0 and not get_start:
-        lyrics_with_time = [[STRUCT_INFO['[start]'], STRUCT_INFO['[stop]']]] + lyrics_with_time
+        lyrics_with_time = [
+            [STRUCT_INFO["[start]"], STRUCT_INFO["[stop]"]]
+        ] + lyrics_with_time
     return lyrics_with_time
+
 
 def make_fake_stereo(audio, sampling_rate):
     left_channel = audio
@@ -158,24 +168,25 @@ def make_fake_stereo(audio, sampling_rate):
     right_channel = right_channel * 0.8
     delay_samples = int(0.01 * sampling_rate)
     right_channel = np.roll(right_channel, delay_samples)
-    right_channel[:,:delay_samples] = 0
+    right_channel[:, :delay_samples] = 0
     stereo_audio = np.concatenate([left_channel, right_channel], axis=0)
     return stereo_audio
-    
+
 
 def inference(
-        model, 
-        decoder,
-        text,
-        style_prompt,
-        duration,
-        output_dir, 
-        song_name,
-        cfg_strength,
-        sample_steps=32,
-        process_bar=True,
-        fake_stereo=True,
-    ):
+    model,
+    decoder,
+    text,
+    style_prompt,
+    duration,
+    output_dir,
+    song_name,
+    cfg_strength,
+    sample_steps=32,
+    process_bar=True,
+    fake_stereo=True,
+    seed=None,
+):
     with torch.inference_mode():
         latent = model.sample_block_cache(
             text=text.unsqueeze(0),
@@ -183,12 +194,14 @@ def inference(
             style_prompt=style_prompt.unsqueeze(0),
             steps=sample_steps,
             cfg_strength=cfg_strength,
+            seed=seed,
             process_bar=process_bar,
         )
         latent = latent.transpose(1, 2)
         audio = decoder.decode_audio(latent, overlap=5, chunk_size=20)
 
-        basename = f"{song_name}.mp3"
+        timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+        basename = f"{song_name}_{timestamp}.mp3"
         output_path = os.path.join(output_dir, basename)
 
         num_channels = 1
@@ -196,72 +209,108 @@ def inference(
         if fake_stereo:
             audio = make_fake_stereo(audio, decoder.h.sampling_rate)
             num_channels = 2
-        
-        with pedalboard.io.AudioFile(output_path, "w", decoder.h.sampling_rate, num_channels) as f:
+
+        output_path = os.path.abspath(output_path)
+        with pedalboard.io.AudioFile(
+            output_path, "w", decoder.h.sampling_rate, num_channels
+        ) as f:
             f.write(audio)
+        if os.path.exists(output_path):
+            mtime = os.path.getmtime(output_path)
+            mtime_str = datetime.fromtimestamp(mtime).strftime("%Y-%m-%d %H:%M:%S")
+            size = os.path.getsize(output_path)
+            print(f"Saved: {output_path} ({size:,} bytes, mtime: {mtime_str})")
+        else:
+            print(f"WARNING: File not found after write: {output_path}")
 
 
 if __name__ == "__main__":
-    
     parser = argparse.ArgumentParser()
 
-    parser.add_argument('--repo-id', type=str, default=None)
-    parser.add_argument('--output-dir', type=str, default=None)
-    parser.add_argument('--input-jsonl', type=str, default=None)
-    parser.add_argument('--cfg-strength', type=float, default=2.0)
-    parser.add_argument('--max-secs', type=float, default=210.0)
-    parser.add_argument('--steps', type=int, default=16)
-    parser.add_argument('--fake-stereo', type=bool, default=True)
+    parser.add_argument("--repo-id", type=str, default=None)
+    parser.add_argument("--output-dir", type=str, default=None)
+    parser.add_argument("--input-jsonl", type=str, default=None)
+    parser.add_argument("--cfg-strength", type=float, default=2.0)
+    parser.add_argument("--max-secs", type=float, default=210.0)
+    parser.add_argument("--steps", type=int, default=16)
+    parser.add_argument("--fake-stereo", type=bool, default=True)
+    parser.add_argument(
+        "--fp32",
+        action="store_true",
+        help="Use float32 instead of float16 (avoids Half/Float dtype mismatch)",
+    )
+    parser.add_argument(
+        "--seed",
+        type=int,
+        default=None,
+        help="Random seed for reproducibility (omit for different output each run)",
+    )
 
     args = parser.parse_args()
-    
-    output_dir = args.output_dir
+
+    if not args.repo_id or not args.repo_id.strip():
+        raise ValueError("--repo-id is required (e.g. ASLP-lab/DiffRhythm2)")
+    repo_id = args.repo_id.strip()
+    if "/" not in repo_id or len(repo_id.split("/")) != 2:
+        raise ValueError(
+            f"--repo-id must be in format 'org/model', got: {args.repo_id}"
+        )
+
+    output_dir = os.path.abspath(args.output_dir)
     input_jsonl = args.input_jsonl
     cfg_strength = args.cfg_strength
     max_secs = args.max_secs
-    device = torch.device('cuda' if torch.cuda.is_available() else 'cpu')
+    device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     dtype = torch.float16
 
     # load diffrhythm2
-    diffrhythm2, mulan, lrc_tokenizer, decoder = prepare_model(args.repo_id, device)
+    diffrhythm2, mulan, lrc_tokenizer, decoder = prepare_model(repo_id, device)
 
-    output_dir = args.output_dir
     os.makedirs(output_dir, exist_ok=True)
-    
-    with open(input_jsonl, 'r') as f:
+    if not os.path.isdir(output_dir):
+        raise RuntimeError(
+            f"Output path does not exist or is not a directory: {output_dir}"
+        )
+    print(f"Output directory: {output_dir}")
+
+    with open(input_jsonl, "r") as f:
         input_info = [json.loads(i.strip()) for i in f.readlines()]
 
     for i in tqdm(range(len(input_info))):
         info = input_info[i]
-        song_name = info.get('song_name', f"{i:04d}")
-        lyrics = info.get('lyrics', None)
-        style_prompt = info.get('style_prompt', None)
+        song_name = info.get("song_name", f"{i:04d}")
+        lyrics = info.get("lyrics", None)
+        style_prompt = info.get("style_prompt", None)
         if lyrics is None or style_prompt is None:
             print(f"lyrics or style_prompt is None, skip {song_name}")
             continue
 
         # preprocess lyrics
-        with open(lyrics, 'r') as f:
+        with open(lyrics, "r") as f:
             lyrics = f.read()
         lyrics_token = parse_lyrics(lyrics)
-        lyrics_token = torch.tensor(sum(lyrics_token, []), dtype=torch.long, device=device)
+        lyrics_token = torch.tensor(
+            sum(lyrics_token, []), dtype=torch.long, device=device
+        )
 
         # preprocess style prompt
         if os.path.isfile(style_prompt):
             prompt_wav, sr = torchaudio.load(style_prompt)
-            prompt_wav = torchaudio.functional.resample(prompt_wav.to(device), sr, 24000)
+            prompt_wav = torchaudio.functional.resample(
+                prompt_wav.to(device), sr, 24000
+            )
             if prompt_wav.shape[1] > 24000 * 10:
                 start = random.randint(0, prompt_wav.shape[1] - 24000 * 10)
-                prompt_wav = prompt_wav[:, start:start+24000*10]
+                prompt_wav = prompt_wav[:, start : start + 24000 * 10]
             prompt_wav = prompt_wav.mean(dim=0, keepdim=True)
             with torch.no_grad():
-                style_prompt_embed = mulan(wavs = prompt_wav)
+                style_prompt_embed = mulan(wavs=prompt_wav)
         else:
             with torch.no_grad():
-                style_prompt_embed = mulan(texts = [style_prompt])
+                style_prompt_embed = mulan(texts=[style_prompt])
         style_prompt_embed = style_prompt_embed.to(device).squeeze(0)
 
-        if device.type != 'cpu':
+        if device.type != "cpu" and not args.fp32:
             diffrhythm2 = diffrhythm2.half()
             decoder = decoder.half()
             style_prompt_embed = style_prompt_embed.half()
@@ -277,6 +326,5 @@ if __name__ == "__main__":
             sample_steps=args.steps,
             cfg_strength=cfg_strength,
             fake_stereo=args.fake_stereo,
+            seed=args.seed,
         )
-
-

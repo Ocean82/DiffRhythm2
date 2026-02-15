@@ -1,0 +1,46 @@
+# DiffRhythm2 Enhancement Pipeline - Master Configuration
+# Architecture: Flow Matching (CFM) + ODE Integration
+#
+# Usage: python inference.py --config pipeline_config.yaml --repo-id ... --output-dir ... --input-jsonl ...
+# CLI arguments override YAML values.
+# All enhancements are OFF by default for safety.
+
+# Generation
+generation:
+  max_secs: 210.0  # total output duration in seconds
+
+# Sampler (ODE integration)
+sampler:
+  steps: 16
+  cfg_strength: 2.0
+  dynamic_cfg: false
+  cfg_start: 1.0
+  cfg_end: 6.0
+  cfg_ramp: "cosine"
+
+# Instrumental mode (Phase 3)
+instrumental:
+  enabled: false
+
+# Post-processing (Phase 1)
+postprocess:
+  enable: false
+  pitch:
+    enable: false
+    median_filter_size: 5
+    correction_strength: 0.3
+    reference_hz: 440.0
+    snap_to_scale: false
+  beat:
+    enable: false
+    tempo_range: [60, 200]
+    warp_strength: 0.3
+  harmonic:
+    enable: false
+    boost_db: 1.5
+    orders: 6
+    smoothing_window: 3
+  loudness:
+    enable: false
+    target_lufs: -14.0
+    true_peak_limit_dbfs: -1.0

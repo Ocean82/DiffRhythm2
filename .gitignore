@@ -3,3 +3,13 @@ ckpt
 ckpts
 __pycache__
 .cache
+venv
+.DS_Store
+.vscode
+.cursor
+
+
+
+
+
+
